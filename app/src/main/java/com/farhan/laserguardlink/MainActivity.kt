@@ -75,6 +75,17 @@ private val Scheme = darkColorScheme(
     error = AlarmRed,
 )
 
+/** The alert line used whenever the custom alert message field is empty. */
+private const val DEFAULT_ALERT_MESSAGE = "The beam is broken"
+
+/** One-tap lines offered next to the custom alert message field. */
+private val AlertPresets = listOf(
+    DEFAULT_ALERT_MESSAGE,
+    "Intruder alert!",
+    "Please step back",
+    "This area is protected",
+)
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var link: BoardLink
@@ -117,7 +128,7 @@ class MainActivity : ComponentActivity() {
                 log.add("BREACH — alarm triggered on the board")
                 breachTick.value = System.currentTimeMillis()
                 notifyBreach()
-                voiceMaker.speakNow("The beam is broken")
+                voiceMaker.speakNow(alertMessage())
             },
             onBeam = { intact ->
                 beamPush.value = intact
@@ -144,6 +155,17 @@ class MainActivity : ComponentActivity() {
         voiceMaker.shutdown()
         super.onDestroy()
     }
+
+    /**
+     * The alert line: the custom message saved in settings (the
+     * "sentence" preference the Spoken warning card edits), or the
+     * default line when the field is empty. Read fresh on every
+     * breach so an edit takes effect without restarting the app.
+     */
+    private fun alertMessage(): String =
+        getSharedPreferences("lg", MODE_PRIVATE)
+            .getString("sentence", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_ALERT_MESSAGE
 
     private fun connectTapped() {
         val needed = mutableListOf<String>()
@@ -364,24 +386,53 @@ class MainActivity : ComponentActivity() {
                     Text("Spoken warning", color = Color.White, fontWeight = FontWeight.Medium)
                     OutlinedTextField(
                         value = sentence,
-                        onValueChange = { sentence = it },
-                        label = { Text("Sentence the board will speak") },
+                        onValueChange = { text ->
+                            sentence = text
+                            getSharedPreferences("lg", MODE_PRIVATE).edit()
+                                .putString("sentence", text).apply()
+                        },
+                        label = { Text("Custom alert message") },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Text(
+                        "This line is spoken on this phone when the beam breaks, " +
+                            "and it is the voice the board plays. Leave it empty to " +
+                            "use the default: \"$DEFAULT_ALERT_MESSAGE\".",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Presets", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    AlertPresets.chunked(2).forEach { rowPresets ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = sentence == preset,
+                                    onClick = {
+                                        sentence = preset
+                                        getSharedPreferences("lg", MODE_PRIVATE).edit()
+                                            .putString("sentence", preset).apply()
+                                    },
+                                    label = { Text(preset) },
+                                )
+                            }
+                        }
+                    }
                     Button(
-                        enabled = bound && sentence.isNotBlank() && !voiceBusy,
+                        enabled = bound && !voiceBusy,
                         onClick = {
                             voiceBusy = true
                             scope.launch {
-                                getSharedPreferences("lg", MODE_PRIVATE).edit()
-                                    .putString("sentence", sentence).apply()
-                                val ok = voiceMaker.synthesize(sentence, voiceFile)
+                                val line = sentence.trim().ifEmpty { DEFAULT_ALERT_MESSAGE }
+                                val ok = voiceMaker.synthesize(line, voiceFile)
                                 if (!ok) {
                                     message = "Voice could not be created on this phone."
                                 } else {
-                                    val prefs = getSharedPreferences("lg", MODE_PRIVATE)
-                                    val v = prefs.getLong("voiceVersion", 0) + 1
-                                    prefs.edit().putLong("voiceVersion", v).apply()
+                                    // The /voice version is derived from the
+                                    // line itself: it changes exactly when the
+                                    // message changes and stays stable when it
+                                    // doesn't, so the board re-downloads a new
+                                    // message (replacing its cached WAV) and
+                                    // never mistakes an edit for the old voice.
+                                    // No firmware change — same url + v protocol.
+                                    val v = line.hashCode().toLong() and 0xFFFFFFFFL
                                     val url = URLEncoder.encode(
                                         "http://${phoneIp ?: "192.168.4.2"}:8080/voice.wav", "UTF-8")
                                     val r = link.call("/voice?url=$url&v=$v")
